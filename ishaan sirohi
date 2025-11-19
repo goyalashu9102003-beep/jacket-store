@@ -1,0 +1,396 @@
+import { useEffect, useMemo, useState } from "react";
+import { Card, CardContent } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { motion } from "framer-motion";
+
+// Jacket Store — polished improvements
+// What changed (user asked "make it good"):
+// - Fixed CSV newline bug and improved CSV headers
+// - Better accessibility (aria labels, keyboard close for Quick View)
+// - Quick View: clickable thumbnails change main image
+// - Added size selector (S, M, L, XL) and stock indicator
+// - Cart shows total price & item count
+// - Product count displayed and small UX polish on hero CTA
+// - Minor performance notes (images lazy-loaded and placeholders)
+
+const generateProducts = () => {
+  const baseNames = [
+    "AeroTec Bomber",
+    "RidgeRunner Parka",
+    "Metro Quilted",
+    "Falcon Leather",
+    "Summit Puffer",
+    "Urban Tech",
+    "Heritage Moto",
+    "Voyager Windbreaker",
+    "Classic Trench",
+    "Nomad Field",
+    "Interceptor Softshell",
+    "Atlas Canvas",
+    "Voyant Hybrid",
+    "Sentinel Shell",
+    "Cascade Alpine",
+    "Ranger Utility",
+    "Pioneer Suede",
+    "Epoch Varsity",
+    "Vertex Hooded",
+    "Ironclad Denim",
+    "Vanguard Fleece",
+    "Stratus Rain",
+    "Kodiak Expedition",
+    "Sable Overcoat",
+  ];
+
+  const colors = ["Black", "Navy", "Olive", "Maroon", "Grey", "Tan"];
+  const sizes = ["S", "M", "L", "XL"];
+
+  return baseNames.map((name, idx) => {
+    const id = idx + 1;
+    const price = Math.round(1000 + (idx / (baseNames.length - 1)) * (10000 - 1000));
+    const variantColors = [colors[(idx) % colors.length], colors[(idx + 1) % colors.length], colors[(idx + 2) % colors.length]];
+
+    // Use descriptive placeholders and include color in alt text for accessibility
+    const images = variantColors.map((c, vIdx) => ({
+      url: `https://via.placeholder.com/1200x1500?text=${encodeURIComponent(name + ' - ' + c + ' (AI model)')}`,
+      alt: `${name} in ${c} — AI model`,
+      color: c,
+    }));
+
+    const rating = (4.0 + ((idx % 5) * 0.1)).toFixed(1);
+    const reviews = 12 + (idx * 3);
+
+    return {
+      id,
+      sku: `JKT-${1000 + id}`,
+      name: `${name} Jacket`,
+      price,
+      sizes,
+      variants: images.map((img, vi) => ({ id: `${id}-${vi+1}`, color: img.color, image: img.url, price, stock: 50 - (vi * 3) })),
+      short_description: `${name} — premium men's jacket. Lightweight, durable, and stylish. Available in ${variantColors.join(", ")}.`,
+      long_description: `${name} Jacket is designed for comfort and performance. Constructed with high-quality materials, water-resistant finishes, and an ergonomic fit. Ideal for daily wear and outdoor activities.`,
+      images: images.map(i => i.url),
+      imageAlts: images.map(i => i.alt),
+      rating: Number(rating),
+      reviews,
+      categories: ["Jackets", "Men"],
+    };
+  });
+};
+
+const allProducts = generateProducts();
+
+// CSV export helper (fixed newline to 
+ and added more headers for clarity)
+const exportCSV = (products) => {
+  const headers = [
+    'sku','name','published','is_featured','visibility','short_description','description','stock','regular_price','categories','images','attribute:Color','attribute:Size','meta:rating','meta:review_count'
+  ];
+  const rows = [];
+  products.forEach((p) => {
+    const images = p.images.join('|');
+    const colors = p.variants.map(v => v.color).join('|');
+    const sizes = p.sizes.join('|');
+    rows.push([
+      p.sku,
+      p.name,
+      '1',
+      '0',
+      'visible',
+      p.short_description,
+      p.long_description,
+      '100',
+      p.price,
+      p.categories.join('|'),
+      images,
+      colors,
+      sizes,
+      p.rating,
+      p.reviews,
+    ]);
+  });
+
+  const csvContent = [headers.join(','), ...rows.map(r => r.map(cell => `"${String(cell).replace(/"/g,'""')}"`).join(','))].join('
+');
+  return csvContent;
+};
+
+// Utility: chunk for Load More
+const chunk = (arr, size) => {
+  const chunks = [];
+  for (let i = 0; i < arr.length; i += size) chunks.push(arr.slice(i, i + size));
+  return chunks;
+};
+
+export default function JacketStore() {
+  const [query, setQuery] = useState("");
+  const [sort, setSort] = useState('recommended');
+  const [selectedPrice, setSelectedPrice] = useState([1000, 10000]);
+  const [selectedColor, setSelectedColor] = useState('All');
+  const [cart, setCart] = useState([]);
+  const [quickView, setQuickView] = useState(null);
+  const [quickViewMainImage, setQuickViewMainImage] = useState(null);
+  const [selectedSize, setSelectedSize] = useState(null);
+  const [pageIndex, setPageIndex] = useState(0);
+  const pageSize = 8; // load 8 products first for speed
+
+  const colors = useMemo(() => {
+    const set = new Set();
+    allProducts.forEach(p => p.variants.forEach(v => set.add(v.color)));
+    return ['All', ...Array.from(set)];
+  }, []);
+
+  const filtered = useMemo(() => {
+    let out = allProducts.filter(p => p.price >= selectedPrice[0] && p.price <= selectedPrice[1]);
+    if (selectedColor !== 'All') out = out.filter(p => p.variants.some(v => v.color === selectedColor));
+    if (query.trim()) out = out.filter(p => p.name.toLowerCase().includes(query.toLowerCase()) || p.short_description.toLowerCase().includes(query.toLowerCase()));
+
+    if (sort === 'price-asc') out = out.sort((a,b) => a.price - b.price);
+    else if (sort === 'price-desc') out = out.sort((a,b) => b.price - a.price);
+    else if (sort === 'rating') out = out.sort((a,b) => b.rating - a.rating);
+
+    return out;
+  }, [query, sort, selectedPrice, selectedColor]);
+
+  const pages = chunk(filtered, pageSize);
+
+  useEffect(() => {
+    setPageIndex(0);
+  }, [query, sort, selectedPrice, selectedColor]);
+
+  const productsToShow = pages[pageIndex] || [];
+
+  // Cart helpers
+  const addToCart = (product, variant, size = null) => {
+    const item = { ...product, selectedVariant: variant, selectedSize: size || product.sizes[1], qty: 1 };
+    setCart(prev => [...prev, item]);
+  };
+
+  const cartTotal = useMemo(() => cart.reduce((s, it) => s + (it.price || 0) * (it.qty || 1), 0), [cart]);
+
+  const downloadCSV = () => {
+    const csv = exportCSV(allProducts);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', 'jackets_woocommerce_shopify.csv');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  // Keyboard accessibility: close Quick View with Escape
+  useEffect(() => {
+    const handler = (e) => { if (e.key === 'Escape') setQuickView(null); };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, []);
+
+  // When opening quick view, set main image to first image
+  useEffect(() => {
+    if (quickView) setQuickViewMainImage(quickView.images[0]);
+  }, [quickView]);
+
+  return (
+    <div className="p-4 md:p-8 max-w-7xl mx-auto">
+      {/* Hero */}
+      <section className="relative rounded-2xl overflow-hidden mb-6 bg-gradient-to-r from-slate-900 via-slate-800 to-slate-700 text-white">
+        <div className="p-6 md:p-12 flex flex-col md:flex-row items-center gap-6">
+          <div className="flex-1">
+            <h1 className="text-3xl md:text-4xl lg:text-5xl font-extrabold leading-tight">Signature Men's Jackets</h1>
+            <p className="mt-3 text-sm md:text-base text-gray-200 max-w-xl">Performance-driven style — lightweight, water resistant, and crafted from premium materials. Free shipping over ₹2,999 • 30-day returns • Secure checkout.</p>
+            <div className="mt-6 flex gap-3">
+              <Button onClick={() => document.getElementById('collection').scrollIntoView({ behavior: 'smooth' })} aria-label="Shop Jackets">Shop Jackets</Button>
+              <Button onClick={downloadCSV} className="bg-white text-black" aria-label="Download CSV">Download CSV</Button>
+            </div>
+            <div className="mt-3 text-sm">Showing <strong>{filtered.length}</strong> products</div>
+          </div>
+          <div className="w-full md:w-1/2 hidden md:block">
+            <img src="https://via.placeholder.com/1100x550?text=Hero+Jacket+Lifestyle+(AI)" alt="Model wearing jacket" className="w-full h-56 md:h-64 lg:h-72 object-cover rounded-lg" loading="lazy" />
+          </div>
+        </div>
+      </section>
+
+      {/* Filter / Search bar (sticky) */}
+      <div className="sticky top-2 z-20 bg-white/90 backdrop-blur-md p-3 rounded-lg shadow-sm mb-4">
+        <div className="flex flex-col md:flex-row md:items-center gap-3 md:gap-6 justify-between">
+          <div className="flex items-center gap-3 flex-1">
+            <input aria-label="Search jackets" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search jackets, e.g. bomber, puffer" className="flex-1 border rounded-md px-3 py-2" />
+            <select value={sort} onChange={(e) => setSort(e.target.value)} className="border rounded-md px-3 py-2" aria-label="Sort products">
+              <option value="recommended">Recommended</option>
+              <option value="price-asc">Price: Low to High</option>
+              <option value="price-desc">Price: High to Low</option>
+              <option value="rating">Top Rated</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="hidden md:flex items-center gap-2">
+              <label htmlFor="price-select" className="text-sm">Price</label>
+              <select id="price-select" onChange={(e)=>{
+                const val = e.target.value;
+                if(val==='all') setSelectedPrice([1000,10000]);
+                if(val==='budget') setSelectedPrice([1000,3000]);
+                if(val==='mid') setSelectedPrice([3001,6000]);
+                if(val==='premium') setSelectedPrice([6001,10000]);
+              }} className="border rounded-md px-2 py-2 text-sm">
+                <option value="all">All</option>
+                <option value="budget">₹1,000 - ₹3,000</option>
+                <option value="mid">₹3,001 - ₹6,000</option>
+                <option value="premium">₹6,001 - ₹10,000</option>
+              </select>
+            </div>
+
+            <div className="hidden md:flex items-center gap-2">
+              <label htmlFor="color-select" className="text-sm">Color</label>
+              <select id="color-select" value={selectedColor} onChange={e => setSelectedColor(e.target.value)} className="border rounded-md px-2 py-2 text-sm">
+                {colors.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+
+            <Button onClick={() => { setQuery(''); setSelectedColor('All'); setSelectedPrice([1000,10000]); setSort('recommended'); }} aria-label="Reset filters">Reset</Button>
+          </div>
+        </div>
+      </div>
+
+      {/* Product Grid */}
+      <section id="collection">
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
+          {productsToShow.map(product => (
+            <motion.div key={product.id} whileHover={{ scale: 1.01 }}>
+              <Card className="rounded-2xl shadow-md overflow-hidden h-full flex flex-col" role="article" aria-labelledby={`product-${product.id}-title`}>
+                <div className="relative" style={{ minHeight: 280 }}>
+                  <img src={product.images[0]} alt={product.imageAlts[0]} className="w-full h-72 object-cover" loading="lazy" />
+                  <div className="absolute left-3 top-3 bg-black/70 text-white px-2 py-1 rounded">{product.rating} ★ • {product.reviews}</div>
+                </div>
+
+                <CardContent className="p-4 flex-1 flex flex-col">
+                  <div className="flex justify-between items-start">
+                    <div>
+                      <h3 id={`product-${product.id}-title`} className="text-lg font-semibold">{product.name}</h3>
+                      <p className="text-sm text-muted-foreground mt-1">{product.short_description}</p>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-lg font-bold">₹{product.price}</div>
+                      <div className="text-sm text-muted-foreground">SKU: {product.sku}</div>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex gap-2 flex-wrap" aria-hidden>
+                    {product.variants.map(v => (
+                      <button key={v.id} onClick={() => addToCart(product, v)} className="px-3 py-1 border rounded-full text-sm" title={`Add ${v.color}`}>{v.color}</button>
+                    ))}
+                  </div>
+
+                  <div className="mt-4 flex gap-2">
+                    <Button onClick={() => { setQuickView(product); setSelectedSize(product.sizes[1]); }} aria-label={`Quick view ${product.name}`}>Quick View</Button>
+                    <Button onClick={() => addToCart(product, product.variants[0], product.sizes[1])} className="bg-black text-white" aria-label={`Add ${product.name} to cart`}>Add to Cart</Button>
+                  </div>
+                </CardContent>
+              </Card>
+            </motion.div>
+          ))}
+        </div>
+
+        <div className="mt-6 flex justify-center">
+          {pageIndex < pages.length - 1 ? (
+            <Button onClick={() => setPageIndex(p => p + 1)} aria-label="Load more products">Load more</Button>
+          ) : (
+            <div className="text-sm text-muted-foreground">End of results</div>
+          )}
+        </div>
+      </section>
+
+      {/* Quick View Modal */}
+      {quickView && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-label={`Quick view ${quickView.name}`}> 
+          <div className="bg-white rounded-2xl max-w-4xl w-full p-4 md:p-6 shadow-lg overflow-auto">
+            <div className="flex flex-col md:flex-row gap-6">
+              <div className="md:w-1/2">
+                <div className="w-full h-96 bg-gray-100 flex items-center justify-center overflow-hidden rounded">
+                  <img src={quickViewMainImage} alt={`${quickView.name} main`} className="w-full h-full object-cover" loading="lazy" />
+                </div>
+
+                <div className="mt-3 flex gap-2 overflow-x-auto">
+                  {quickView.images.map((img, i) => (
+                    <button key={i} onClick={() => setQuickViewMainImage(img)} className="flex-none border rounded overflow-hidden" aria-label={`View image ${i+1}`}>
+                      <img src={img} alt={quickView.imageAlts[i]} className="w-24 h-24 object-cover" loading="lazy" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="md:w-1/2">
+                <h2 className="text-2xl font-bold">{quickView.name}</h2>
+                <div className="mt-2">{quickView.rating} ★ • {quickView.reviews} reviews</div>
+                <p className="mt-4 text-lg font-bold">₹{quickView.price}</p>
+                <p className="mt-4 text-sm text-muted-foreground">{quickView.long_description}</p>
+
+                <div className="mt-4">
+                  <label className="block text-sm mb-1">Size</label>
+                  <div className="flex gap-2">
+                    {quickView.sizes.map(sz => (
+                      <button key={sz} onClick={() => setSelectedSize(sz)} className={`px-3 py-2 border rounded-md ${selectedSize===sz? 'bg-black text-white':''}`} aria-pressed={selectedSize===sz}>{sz}</button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="mt-4">
+                  <label className="block text-sm mb-1">Color</label>
+                  <div className="flex gap-2">
+                    {quickView.variants.map(v => (
+                      <button key={v.id} onClick={() => addToCart(quickView, v, selectedSize)} className="px-3 py-2 border rounded-md">{v.color} ({v.stock} left)</button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="mt-6 flex gap-3">
+                  <Button onClick={() => { addToCart(quickView, quickView.variants[0], selectedSize); setQuickView(null); }} className="bg-black text-white" aria-label="Add to cart from quick view">Add to cart</Button>
+                  <Button onClick={() => setQuickView(null)} aria-label="Close quick view">Close (Esc)</Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cart Preview */}
+      <div className="mt-10 p-6 bg-gray-50 rounded-2xl shadow-inner">
+        <div className="flex items-center justify-between mb-4">
+          <h2 className="text-2xl font-bold">Your Cart</h2>
+          <div className="text-sm">{cart.length} items • <strong>₹{cartTotal}</strong></div>
+        </div>
+
+        {cart.length === 0 ? (
+          <p>No items in cart</p>
+        ) : (
+          <ul className="space-y-3">
+            {cart.map((item, index) => (
+              <li key={index} className="flex justify-between items-center">
+                <div>
+                  <div className="font-semibold">{item.name}</div>
+                  <div className="text-sm text-muted-foreground">Size: {item.selectedSize} • Color: {item.selectedVariant?.color}</div>
+                </div>
+                <div>₹{item.price}</div>
+              </li>
+            ))}
+          </ul>
+        )}
+        {cart.length > 0 && <div className="mt-4 text-right"><Button className="bg-black text-white">Checkout</Button></div>}
+      </div>
+
+      {/* Footer / Next steps */}
+      <div className="mt-6 text-sm text-muted-foreground">
+        <p>What I can do next for you:</p>
+        <ul className="list-disc pl-6 mt-2">
+          <li>Generate high‑resolution AI model images for every variant and replace placeholders (commercial license).</li>
+          <li>Host images and provide a ZIP + WooCommerce import package (CSV + images) ready to upload.</li>
+          <li>Produce a Shopify import file and a simple theme snippet (Liquid) to match this layout.</li>
+          <li>Integrate reviews (Mock or imported) and live-sale notifications for FOMO.</li>
+        </ul>
+        <p className="mt-3">Choose what you'd like me to deliver next and I will produce the files and assets ready for upload.</p>
+      </div>
+    </div>
+  );
+}
